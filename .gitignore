@@ -1,0 +1,6 @@
+# Local settings, environments, and caches. Do not commit them.
+.env
+.venv/
+.cache/
+.pytest_cache/
+__pycache__/

@@ -1,0 +1,8 @@
+// Points TypeScript at the app config and the Vite config. This file does not compile on its own.
+{
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.app.json" },
+    { "path": "./tsconfig.node.json" }
+  ]
+}
