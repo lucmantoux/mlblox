@@ -222,7 +222,7 @@ export type BuiltinPayload = {
   plot: PlotView
 }
 
-export type SurfacePoint = { x: number; y: number; group: string | null }
+export type SurfacePoint = { x: number; y: number; group: string | null; wrong?: boolean }
 
 export type SurfaceView = {
   task: string

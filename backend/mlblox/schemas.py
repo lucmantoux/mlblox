@@ -259,6 +259,7 @@ class SurfacePoint(BaseModel):
     x: float
     y: float
     group: str | None = None
+    wrong: bool = False
 
 
 class SurfaceResponse(BaseModel):

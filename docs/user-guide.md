@@ -31,7 +31,7 @@ Double-click a block's heading to open it. The tabs are:
 | Tab | Shows |
 |---|---|
 | **Parameters** | Every setting of the block. For the Predict block, this tab is the form where you type one row. |
-| **Visualise** | A plot. Data blocks show the table; fitted models show their class regions or regression curve over two features you choose, with the training points. |
+| **Visualise** | A plot. Data blocks show the table; fitted models show their class regions or regression curve over two features you choose, with the training points. Features not on the axes take the values of the nearest training rows, so the colours match what the model does with real rows; a dark ring marks a training row the model gets wrong. |
 | **Theory** | What the block does, when to use it, what to watch out for, and its equations. |
 | **Output** | The block's notes from the last run, a preview of its table, and for Normalise the mean and spread of each feature. |
 

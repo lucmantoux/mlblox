@@ -146,7 +146,7 @@ function SurfaceFigure({ surface }: { surface: SurfaceView }) {
               width={cellW + 0.6}
               height={cellH + 0.6}
               fill={COLORS[cell % COLORS.length]}
-              opacity={0.82}
+              opacity={0.5}
             />
           )
         })}
@@ -158,14 +158,15 @@ function SurfaceFigure({ surface }: { surface: SurfaceView }) {
             key={index}
             cx={placeX(point.x)}
             cy={placeY(point.y)}
-            r={surface.curve.length ? 2.6 : 3.2}
+            r={surface.curve.length ? 2.6 : point.wrong ? 4 : 3.2}
             fill={surface.curve.length ? "var(--ink)" : colorFor(point.group)}
-            stroke="var(--card)"
-            strokeWidth={1}
+            stroke={point.wrong ? "var(--ink)" : "var(--card)"}
+            strokeWidth={point.wrong ? 2 : 1}
           >
             <title>
               {surface.x} {tick(point.x)}, {surface.y} {tick(point.y)}
               {point.group ? `, ${point.group}` : ""}
+              {point.wrong ? " (predicted wrong)" : ""}
             </title>
           </circle>
         ))}

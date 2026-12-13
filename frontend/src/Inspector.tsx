@@ -1,6 +1,7 @@
 // Double-click panel: parameters, the theory of the block, and its last output.
 
 import { useEffect, useMemo, useRef, useState } from "react"
+import type { CSSProperties } from "react"
 import katex from "katex"
 import "katex/dist/katex.min.css"
 
@@ -368,24 +369,11 @@ function Field({ node, param, columns }: { node: GraphNode; param: ParamSpec; co
     return (
       <label>
         {label}
-        <span className="slider">
-          <input
-            type="range"
-            min={param.minimum ?? 0}
-            max={param.maximum ?? 100}
-            step={param.step ?? 1}
-            value={Number.isFinite(number) ? number : 0}
-            onChange={(event) => graph.setParam(node.id, param.key, readNumber(event.target.value, param))}
-          />
-          <input
-            type="number"
-            min={param.minimum ?? undefined}
-            max={param.maximum ?? undefined}
-            step={param.step ?? 1}
-            value={Number.isFinite(number) ? number : 0}
-            onChange={(event) => graph.setParam(node.id, param.key, readNumber(event.target.value, param))}
-          />
-        </span>
+        <NumberSlider
+          param={param}
+          value={Number.isFinite(number) ? number : 0}
+          onCommit={(next) => graph.setParam(node.id, param.key, next)}
+        />
       </label>
     )
   }
@@ -443,6 +431,59 @@ function Field({ node, param, columns }: { node: GraphNode; param: ParamSpec; co
         <input value={String(value ?? "")} onChange={(event) => graph.setParam(node.id, param.key, event.target.value)} />
       )}
     </label>
+  )
+}
+
+function NumberSlider({ param, value, onCommit }: { param: ParamSpec; value: number; onCommit: (value: number) => void }) {
+  const [draft, setDraft] = useState<number | null>(null)
+  const timer = useRef(0)
+  const latest = useRef(onCommit)
+  latest.current = onCommit
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+
+  const shown = draft ?? value
+  const low = param.minimum ?? 0
+  const high = param.maximum ?? 100
+  const fill = high > low ? Math.min(100, Math.max(0, ((shown - low) / (high - low)) * 100)) : 0
+
+  const commit = (next: number) => {
+    window.clearTimeout(timer.current)
+    latest.current(next)
+    setDraft(null)
+  }
+  const slide = (raw: string) => {
+    const next = readNumber(raw, param)
+    setDraft(next)
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => latest.current(next), 150)
+  }
+  const release = () => {
+    if (draft !== null) commit(draft)
+  }
+
+  return (
+    <span className="slider">
+      <input
+        type="range"
+        min={low}
+        max={high}
+        step={param.step ?? 1}
+        value={shown}
+        style={{ "--fill": `${fill}%` } as CSSProperties}
+        onChange={(event) => slide(event.target.value)}
+        onPointerUp={release}
+        onKeyUp={release}
+        onBlur={release}
+      />
+      <input
+        type="number"
+        min={param.minimum ?? undefined}
+        max={param.maximum ?? undefined}
+        step={param.step ?? 1}
+        value={shown}
+        onChange={(event) => commit(readNumber(event.target.value, param))}
+      />
+    </span>
   )
 }
 

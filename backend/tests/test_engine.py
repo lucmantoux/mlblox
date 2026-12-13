@@ -121,6 +121,45 @@ def test_knn_surface_draws_class_regions():
         surface(SurfaceRequest(run_id=result.run_id, node_id="model", x=numeric[-1], y=numeric[-1]))
 
 
+def _library_model(library_file: str, kind: str, target: str):
+    graph = GraphPayload(
+        nodes=[
+            NodePayload(id="data", type="data_source", params={"source": "library", "library_file": library_file}),
+            NodePayload(id="model", type=kind, params={"target": target, "task": "auto"}),
+        ],
+        edges=[EdgePayload(id="e1", source="data", source_port="data", target="model", target_port="data")],
+    )
+    result = run_graph(graph)
+    assert result.run_id is not None and result.nodes["model"].status == "ok"
+    return result.run_id
+
+
+def _region_under(drawn, point) -> str:
+    column = round((point.x - drawn.x_min) / (drawn.x_max - drawn.x_min) * (drawn.width - 1))
+    row = round((drawn.y_max - point.y) / (drawn.y_max - drawn.y_min) * (drawn.height - 1))
+    return drawn.classes[drawn.cells[row * drawn.width + column]]
+
+
+@pytest.mark.parametrize("kind", ["svm", "neural_net", "knn", "linear"])
+def test_class_regions_agree_with_the_dots_when_hidden_features_decide(kind: str):
+    """On greenhouse the species hangs on features off the plot; regions must still match what the model predicts."""
+    run_id = _library_model("greenhouse.sqlite", kind, "species")
+    drawn = surface(SurfaceRequest(run_id=run_id, node_id="model", x="days_in_shop", y="price"))
+    drawn_classes = {drawn.classes[cell] for cell in drawn.cells}
+    assert drawn_classes == {"setosa", "versicolor", "virginica"}
+    agree = sum(_region_under(drawn, point) == point.group for point in drawn.points) / len(drawn.points)
+    assert agree > 0.9
+    assert sum(point.wrong for point in drawn.points) < 0.05 * len(drawn.points)
+
+
+def test_integer_classes_keep_one_name_on_the_plot():
+    run_id = _library_model("winequality-red.csv", "random_forest", "quality")
+    drawn = surface(SurfaceRequest(run_id=run_id, node_id="model", x="alcohol", y="sulphates"))
+    assert drawn.classes == ["3", "4", "5", "6", "7", "8"]
+    assert {point.group for point in drawn.points} <= set(drawn.classes)
+    assert sum(point.wrong for point in drawn.points) < 0.05 * len(drawn.points)
+
+
 def test_iris_regression_stops_the_model_block():
     result = run_graph(_graph("iris", "linear", {"target": "species", "task": "regression"}))
     assert result.nodes["model"].status == "error"

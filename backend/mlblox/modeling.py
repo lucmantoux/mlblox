@@ -746,7 +746,7 @@ def _training_plane(
         spans[str(column)] = [low, high]
     sampled = view.sample(400, random_state=0) if len(view) > 400 else view
     columns = [str(column) for column in sampled.columns]
-    rows = [[json_cell(row[column]) for column in sampled.columns] for _, row in sampled.iterrows()]
+    rows = [[json_cell(value) for value in row] for row in sampled.itertuples(index=False, name=None)]
     return {"columns": columns, "rows": rows, "spans": spans}
 
 

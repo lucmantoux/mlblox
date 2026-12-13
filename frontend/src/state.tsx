@@ -326,14 +326,31 @@ export function GraphProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(THEME_KEY, theme)
   }, [theme])
 
+  const pendingSave = useRef<(() => void) | null>(null)
+
   useEffect(() => {
-    const payload = {
-      version: 1,
-      nodes: nodes.map((node) => ({ ...node, localLoading: false })),
-      edges,
+    const write = () => {
+      pendingSave.current = null
+      const payload = {
+        version: 1,
+        nodes: nodes.map((node) => ({ ...node, localLoading: false })),
+        edges,
+      }
+      localStorage.setItem(GRAPH_KEY, JSON.stringify(payload))
     }
-    localStorage.setItem(GRAPH_KEY, JSON.stringify(payload))
+    pendingSave.current = write
+    const timer = window.setTimeout(write, 250)
+    return () => window.clearTimeout(timer)
   }, [nodes, edges])
+
+  useEffect(() => {
+    const flush = () => pendingSave.current?.()
+    window.addEventListener("pagehide", flush)
+    return () => {
+      window.removeEventListener("pagehide", flush)
+      flush()
+    }
+  }, [])
 
   useEffect(() => {
     localStorage.setItem(SAVED_KEY, JSON.stringify(savedGraphs))

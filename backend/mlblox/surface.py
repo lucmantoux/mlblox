@@ -11,6 +11,7 @@ from mlblox.preview import json_cell
 
 _GRID = 32
 _CURVE = 64
+_NEAREST = 15
 
 
 def draw_surface(model: FittedModel, x_name: str, y_name: str) -> dict[str, Any]:
@@ -63,13 +64,19 @@ def _regions(
         if group and group not in index:
             index[group] = len(labels)
             labels.append(group)
+    held = [name for name in model.features if name not in {x_name, y_name}]
     if model.task == "classification":
-        note = (
-            "Color is the predicted class. Dots are the training rows, colored by the real class. "
-            "Other features stay at a typical training value."
-        )
+        missed = _mark_misses(model, columns, rows, points)
+        note = "Color is the predicted class. Dots are training rows, colored by their real class."
+        if missed == 0:
+            note += " The model gets every one of these rows right."
+        elif missed is not None:
+            row_word = "row" if missed == 1 else "rows"
+            note += f" A dark ring marks the {missed} {row_word} the model gets wrong."
     else:
-        note = "Color is the cluster. Dots are the training rows. Other features stay at a typical training value."
+        note = "Color is the cluster. Dots are the training rows."
+    if held:
+        note += " The other features take the values of the nearest training rows, so each area shows what the model does with real rows there."
     return {
         "task": model.task,
         "x": x_name,
@@ -134,7 +141,14 @@ def _curve(
         "cells": [],
         "curve": curve,
         "points": points,
-        "note": "The line is the prediction. Dots are the training rows. Other features stay at a typical training value.",
+        "note": (
+            "The line is the prediction. Dots are the training rows."
+            + (
+                " The other features take the values of the nearest training rows along this axis."
+                if len(model.features) > 1
+                else ""
+            )
+        ),
     }
 
 
@@ -173,15 +187,78 @@ def _grid_frame(
     rows: list[list[Any]],
     overrides: dict[str, np.ndarray],
 ) -> pd.DataFrame:
+    """Grid rows: the plotted features sweep the plane, the others copy the nearest training rows."""
     count = len(next(iter(overrides.values())))
     baseline = _baseline(model, columns, rows)
+    table = pd.DataFrame(rows, columns=columns)
+    nearest = _nearest_rows(table, overrides)
     data: dict[str, Any] = {}
     for feature in model.features:
         if feature in overrides:
             data[feature] = overrides[feature]
-        else:
+        elif nearest is None or feature not in table.columns:
             data[feature] = [baseline[feature]] * count
+        elif model.feature_kinds.get(feature) == "numeric":
+            data[feature] = _nearby_median(table[feature], nearest, baseline[feature])
+        else:
+            data[feature] = _nearby_mode(table[feature], nearest, baseline[feature])
     return pd.DataFrame(data)
+
+
+def _nearest_rows(table: pd.DataFrame, overrides: dict[str, np.ndarray]) -> np.ndarray | None:
+    """For each grid point, the indexes of the closest training rows on the plotted features."""
+    names = [name for name in overrides if name in table.columns]
+    if not names or len(table) == 0:
+        return None
+    count = len(overrides[names[0]])
+    distance = np.zeros((count, len(table)))
+    for name in names:
+        values = pd.to_numeric(table[name], errors="coerce").to_numpy(dtype=float)
+        finite = values[np.isfinite(values)]
+        if len(finite) < 2:
+            return None
+        spread = float(finite.std()) or 1.0
+        gap = (np.asarray(overrides[name], dtype=float)[:, None] - values[None, :]) / spread
+        distance += np.where(np.isfinite(gap), gap**2, np.inf)
+    k = min(_NEAREST, len(table))
+    return np.argpartition(distance, k - 1, axis=1)[:, :k]
+
+
+def _nearby_median(series: pd.Series, nearest: np.ndarray, fallback: Any) -> np.ndarray:
+    values = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)[nearest]
+    with np.errstate(all="ignore"):
+        present = np.isfinite(values).any(axis=1)
+        medians = np.full(len(values), float(fallback))
+        medians[present] = np.nanmedian(values[present], axis=1)
+    return medians
+
+
+def _nearby_mode(series: pd.Series, nearest: np.ndarray, fallback: Any) -> list[Any]:
+    values = series.to_numpy(dtype=object)
+    found: list[Any] = []
+    for picks in nearest:
+        nearby = pd.Series(values[picks]).dropna()
+        found.append(nearby.mode().iloc[0] if not nearby.empty else fallback)
+    return found
+
+
+def _mark_misses(model: FittedModel, columns: list[str], rows: list[list[Any]], points: list[dict[str, Any]]) -> int | None:
+    """Flag each plotted training row the model predicts wrongly. Returns how many, or None if it cannot tell."""
+    table = pd.DataFrame(rows, columns=columns)
+    if not model.target or model.target not in table.columns or len(points) != len(table):
+        return None
+    if any(feature not in table.columns for feature in model.features):
+        return None
+    try:
+        predicted = model.predict_frame(table.loc[:, model.features], None)
+    except Exception:
+        return None
+    missed = 0
+    for point, guess in zip(points, predicted, strict=True):
+        wrong = point["group"] is not None and str(json_cell(guess)) != point["group"]
+        point["wrong"] = wrong
+        missed += int(wrong)
+    return missed
 
 
 def _baseline(model: FittedModel, columns: list[str], rows: list[list[Any]]) -> dict[str, Any]:

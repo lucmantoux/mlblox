@@ -1,6 +1,6 @@
 // Dotted plane: pan, zoom, blocks, and the wires between them.
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 import type { PointerEvent as ReactPointerEvent } from "react"
 
 import { dataStates, formatStat, GRID, isModelBlock, METRICS_MIN, portOffset, shownSize, snap } from "./geometry.ts"
@@ -33,6 +33,18 @@ const SNAP = 52
 
 type Drag = { id: string; offsetX: number; offsetY: number }
 type Resize = { id: string; x: number; y: number; width: number; height: number }
+type Live = { id: string; x: number; y: number; width?: number; height?: number }
+
+type BlockHandlers = {
+  onBlockDown: (id: string, event: ReactPointerEvent<HTMLElement>) => void
+  onBlockMove: (id: string, event: ReactPointerEvent<HTMLElement>) => void
+  onBlockUp: (id: string) => void
+  onOpen: (id: string) => void
+  onResizeDown: (id: string, event: ReactPointerEvent<HTMLButtonElement>) => void
+  onResizeMove: (id: string, event: ReactPointerEvent<HTMLButtonElement>) => void
+  onResizeUp: (id: string) => void
+  onPortDown: (id: string, port: PortSpec, event: ReactPointerEvent<HTMLDivElement>) => void
+}
 
 function wirePath(x1: number, y1: number, x2: number, y2: number): string {
   const bend = Math.max(36, Math.abs(x2 - x1) * 0.45)
@@ -62,10 +74,121 @@ export default function Canvas() {
   const [view, setView] = useState<View>({ panX: 48, panY: 36, zoom: 1 })
   const [draft, setDraft] = useState<Draft | null>(null)
   const [tick, setTick] = useState(0)
+  const [live, setLive] = useState<Live | null>(null)
+  const liveRef = useRef<Live | null>(null)
+  const frameRef = useRef(0)
+  const graphRef = useRef(graph)
 
   useEffect(() => {
     viewRef.current = view
   }, [view])
+
+  useEffect(() => {
+    graphRef.current = graph
+  }, [graph])
+
+  useEffect(() => () => cancelAnimationFrame(frameRef.current), [])
+
+  const shownNodes = useMemo(() => {
+    if (!live) return graph.nodes
+    return graph.nodes.map((node) => {
+      if (node.id !== live.id) return node
+      const moved = { ...node, x: live.x, y: live.y }
+      return live.width === undefined || live.height === undefined
+        ? moved
+        : { ...moved, width: live.width, height: live.height }
+    })
+  }, [graph.nodes, live])
+
+  const handlers = useMemo<BlockHandlers>(() => {
+    const toWorld = (event: { clientX: number; clientY: number }) => {
+      const rect = viewportRef.current?.getBoundingClientRect()
+      const current = viewRef.current
+      if (!rect) return { x: 0, y: 0 }
+      return { x: (event.clientX - rect.left - current.panX) / current.zoom, y: (event.clientY - rect.top - current.panY) / current.zoom }
+    }
+    const findNode = (id: string) => graphRef.current.nodes.find((node) => node.id === id)
+    const show = (next: Live | null) => {
+      liveRef.current = next
+      if (next === null) {
+        cancelAnimationFrame(frameRef.current)
+        frameRef.current = 0
+        setLive(null)
+        return
+      }
+      if (frameRef.current) return
+      frameRef.current = requestAnimationFrame(() => {
+        frameRef.current = 0
+        setLive(liveRef.current)
+      })
+    }
+    return {
+      onBlockDown: (id, event) => {
+        const node = findNode(id)
+        if (!node) return
+        graphRef.current.select(id)
+        const point = toWorld(event)
+        dragRef.current = { id, offsetX: point.x - node.x, offsetY: point.y - node.y }
+      },
+      onBlockMove: (id, event) => {
+        const drag = dragRef.current
+        if (!drag || drag.id !== id) return
+        const point = toWorld(event)
+        show({ id, x: point.x - drag.offsetX, y: point.y - drag.offsetY })
+      },
+      onBlockUp: (id) => {
+        const moved = liveRef.current
+        dragRef.current = null
+        if (moved && moved.id === id) graphRef.current.moveNode(id, snap(moved.x), snap(moved.y))
+        show(null)
+      },
+      onOpen: (id) => graphRef.current.openInspector(id),
+      onResizeDown: (id, event) => {
+        const node = findNode(id)
+        if (!node) return
+        const point = toWorld(event)
+        const box = shownSize(node)
+        resizeRef.current = { id, x: point.x, y: point.y, width: box.width, height: box.height }
+      },
+      onResizeMove: (id, event) => {
+        const resize = resizeRef.current
+        const node = findNode(id)
+        if (!resize || resize.id !== id || !node) return
+        const point = toWorld(event)
+        const min = node.type === "metrics" ? METRICS_MIN : { width: 168, height: 120 }
+        show({
+          id,
+          x: node.x,
+          y: node.y,
+          width: Math.max(min.width, resize.width + point.x - resize.x),
+          height: Math.max(min.height, resize.height + point.y - resize.y),
+        })
+      },
+      onResizeUp: (id) => {
+        const sized = liveRef.current
+        resizeRef.current = null
+        if (sized && sized.id === id && sized.width !== undefined && sized.height !== undefined) {
+          graphRef.current.resizeNode(id, snap(sized.width), snap(sized.height))
+        }
+        show(null)
+      },
+      onPortDown: (id, port, event) => {
+        const rect = viewportRef.current?.getBoundingClientRect()
+        if (!rect) return
+        const next: Draft = {
+          nodeId: id,
+          port: port.name,
+          direction: port.direction,
+          dtype: port.dtype,
+          x: event.clientX - rect.left,
+          y: event.clientY - rect.top,
+          hook: null,
+        }
+        draftRef.current = next
+        setDraft(next)
+      },
+    }
+  }, [])
 
   useEffect(() => {
     const viewport = viewportRef.current
@@ -262,8 +385,8 @@ export default function Canvas() {
       <canvas ref={canvasRef} className="plane" />
       <svg className="cables">
         {graph.edges.map((edge) => {
-          const source = graph.nodes.find((node) => node.id === edge.source)
-          const target = graph.nodes.find((node) => node.id === edge.target)
+          const source = shownNodes.find((node) => node.id === edge.source)
+          const target = shownNodes.find((node) => node.id === edge.target)
           if (!source || !target) return null
           const from = portPoint(source, edge.sourcePort, "out", specs.get(source.type), view)
           const to = portPoint(target, edge.targetPort, "in", specs.get(target.type), view)
@@ -287,7 +410,7 @@ export default function Canvas() {
           )
         })}
       </svg>
-      {graph.nodes.map((node) => (
+      {shownNodes.map((node) => (
         <BlockCard
           key={node.id}
           node={node}
@@ -296,59 +419,12 @@ export default function Canvas() {
           view={view}
           draft={draft}
           selected={graph.selectedId === node.id}
+          moving={live?.id === node.id}
           result={graph.runResult?.nodes[node.id]}
-          onSelect={() => graph.select(node.id)}
-          onOpen={() => graph.openInspector(node.id)}
-          onDragStart={(event) => {
-            const point = worldFrom(event)
-            dragRef.current = { id: node.id, offsetX: point.x - node.x, offsetY: point.y - node.y }
-          }}
-          onDragMove={(event) => {
-            const drag = dragRef.current
-            if (!drag || drag.id !== node.id) return
-            const point = worldFrom(event)
-            graph.moveNode(node.id, snap(point.x - drag.offsetX), snap(point.y - drag.offsetY))
-          }}
-          onDragEnd={() => {
-            dragRef.current = null
-          }}
-          onResizeStart={(event) => {
-            const point = worldFrom(event)
-            const box = shownSize(node)
-            resizeRef.current = { id: node.id, x: point.x, y: point.y, width: box.width, height: box.height }
-          }}
-          onResizeMove={(event) => {
-            const resize = resizeRef.current
-            if (!resize || resize.id !== node.id) return
-            const point = worldFrom(event)
-            const min = node.type === "metrics" ? METRICS_MIN : { width: 168, height: 120 }
-            graph.resizeNode(
-              node.id,
-              snap(Math.max(min.width, resize.width + point.x - resize.x)),
-              snap(Math.max(min.height, resize.height + point.y - resize.y)),
-            )
-          }}
-          onResizeEnd={() => {
-            resizeRef.current = null
-          }}
-          onPortDown={(port, event) => {
-            const rect = viewportRef.current?.getBoundingClientRect()
-            if (!rect) return
-            const next: Draft = {
-              nodeId: node.id,
-              port: port.name,
-              direction: port.direction,
-              dtype: port.dtype,
-              x: event.clientX - rect.left,
-              y: event.clientY - rect.top,
-              hook: null,
-            }
-            draftRef.current = next
-            setDraft(next)
-          }}
+          handlers={handlers}
         />
       ))}
-      {draft ? <DraftCable draft={draft} nodes={graph.nodes} specs={specs} view={view} /> : null}
+      {draft ? <DraftCable draft={draft} nodes={shownNodes} specs={specs} view={view} /> : null}
       {graph.nodes.length === 0 ? (
         <div className="empty">
           <div className="empty-card">
@@ -386,23 +462,16 @@ export default function Canvas() {
   }
 }
 
-function BlockCard({
+const BlockCard = memo(function BlockCard({
   node,
   spec,
   state,
   view,
   draft,
   selected,
+  moving,
   result,
-  onSelect,
-  onOpen,
-  onDragStart,
-  onDragMove,
-  onDragEnd,
-  onResizeStart,
-  onResizeMove,
-  onResizeEnd,
-  onPortDown,
+  handlers,
 }: {
   node: GraphNode
   spec: BlockSpec | undefined
@@ -410,43 +479,37 @@ function BlockCard({
   view: View
   draft: Draft | null
   selected: boolean
+  moving: boolean
   result: NodeResult | undefined
-  onSelect: () => void
-  onOpen: () => void
-  onDragStart: (event: ReactPointerEvent<HTMLElement>) => void
-  onDragMove: (event: ReactPointerEvent<HTMLElement>) => void
-  onDragEnd: () => void
-  onResizeStart: (event: ReactPointerEvent<HTMLButtonElement>) => void
-  onResizeMove: (event: ReactPointerEvent<HTMLButtonElement>) => void
-  onResizeEnd: () => void
-  onPortDown: (port: PortSpec, event: ReactPointerEvent<HTMLDivElement>) => void
+  handlers: BlockHandlers
 }) {
   const status = result?.status
   const category = spec?.category ?? "data"
   const box = shownSize(node)
+  const onPortDown = (port: PortSpec, event: ReactPointerEvent<HTMLDivElement>) => handlers.onPortDown(node.id, port, event)
   return (
     <article
-      className={`block${selected ? " selected" : ""}`}
+      className={`block${selected ? " selected" : ""}${moving ? " moving" : ""}`}
       data-category={category}
       data-status={status ?? "idle"}
       style={{
         width: box.width,
         height: box.height,
-        transform: `translate(${view.panX + node.x * view.zoom}px, ${view.panY + node.y * view.zoom}px) scale(${view.zoom})`,
+        transform: `translate3d(${view.panX + node.x * view.zoom}px, ${view.panY + node.y * view.zoom}px, 0) scale(${view.zoom})`,
       }}
       onPointerDown={(event) => {
         if ((event.target as HTMLElement).closest(".port, .resize")) return
         event.preventDefault()
         event.stopPropagation()
-        onSelect()
-        onDragStart(event)
+        handlers.onBlockDown(node.id, event)
         event.currentTarget.setPointerCapture(event.pointerId)
       }}
-      onPointerMove={onDragMove}
-      onPointerUp={onDragEnd}
+      onPointerMove={(event) => handlers.onBlockMove(node.id, event)}
+      onPointerUp={() => handlers.onBlockUp(node.id)}
+      onPointerCancel={() => handlers.onBlockUp(node.id)}
       onDoubleClick={(event) => {
         if ((event.target as HTMLElement).closest(".port, .resize")) return
-        onOpen()
+        handlers.onOpen(node.id)
       }}
     >
       <header>
@@ -471,15 +534,16 @@ function BlockCard({
         aria-label="Resize block"
         onPointerDown={(event) => {
           event.stopPropagation()
-          onResizeStart(event)
+          handlers.onResizeDown(node.id, event)
           event.currentTarget.setPointerCapture(event.pointerId)
         }}
-        onPointerMove={onResizeMove}
-        onPointerUp={onResizeEnd}
+        onPointerMove={(event) => handlers.onResizeMove(node.id, event)}
+        onPointerUp={() => handlers.onResizeUp(node.id)}
+        onPointerCancel={() => handlers.onResizeUp(node.id)}
       />
     </article>
   )
-}
+})
 
 function portTone(port: PortSpec, nodeId: string, draft: Draft | null): string {
   if (!draft || port.direction === draft.direction) return ""
